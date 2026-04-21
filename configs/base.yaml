@@ -1,0 +1,134 @@
+project:
+  name: nz-battery-dispatch
+  seed: 42
+
+paths:
+  raw_dir: data/raw
+  warehouse_dir: data/warehouse
+  warehouse_path: data/warehouse/nz_battery_dispatch.duckdb
+  output_dir: data/outputs
+  model_dir: models
+  artifact_dir: artifacts
+
+data:
+  default_region: CNI
+  regions: [UNI, CNI, LNI, USI, LSI]
+  start_date: "2024-01-01"
+  end_date: "2024-06-30"
+  horizon_hours: 1
+  backtest_horizon_hours: 24
+  train_fraction: 0.70
+  val_fraction: 0.15
+  test_fraction: 0.15
+
+battery:
+  capacity_mwh: 150.0
+  power_mw: 50.0
+  min_soc: 0.10
+  max_soc: 0.95
+  initial_soc: 0.50
+  charge_efficiency: 0.95
+  discharge_efficiency: 0.95
+  degradation_cost_per_mwh: 6.50
+  operating_penalty_per_action: 1.50
+  max_daily_cycles: 1.2
+  reserve_share_cap: 0.40
+  # Max change in dispatch (MW) between consecutive hourly steps. Prevents
+  # abrupt ±50 → ∓50 swings that stress inverter/thermal systems. Null = off.
+  max_ramp_mw: 40.0
+  # Fraction of reserve_price × reserve_mw realised as revenue each hour.
+  # Reflects that reserve capacity earns a capacity payment, not energy
+  # revenue. Calibrated later against real FIR/SIR clearing data.
+  reserve_capacity_factor: 0.05
+
+forecast:
+  # Which forecaster backend to use: "gbr" (default, fast) or "tft" (PyTorch,
+  # Temporal Fusion Transformer — higher capacity, slower). Pipeline and SQL
+  # stay the same; only the model changes.
+  backend: gbr
+  target_col: price
+  quantiles: [0.1, 0.5, 0.9]
+  features:
+    - lag_1
+    - lag_2
+    - lag_24
+    - roll_mean_24
+    - roll_std_24
+    - spread_24
+    - hour
+    - dow
+    - month
+    - is_weekend
+    - load_mw
+    - generation_mw
+    - reserve_price
+    - temperature_c
+    - wind_speed
+    - hydro_index
+    - outage_index
+  model:
+    learning_rate: 0.05
+    max_depth: 3
+    n_estimators: 250
+    min_samples_leaf: 20
+  tft:
+    hidden_dim: 32
+    n_heads: 2
+    n_layers: 1
+    encoder_len: 24
+    dropout: 0.1
+    learning_rate: 0.001
+    batch_size: 128
+    max_epochs: 15
+    patience: 3
+    seed: 42
+
+policy:
+  spread_to_charge_threshold: 6.0
+  spread_to_discharge_threshold: 8.0
+  high_uncertainty_spread: 35.0
+  low_confidence_threshold: 0.40
+  price_spike_threshold: 190.0
+  reserve_price_threshold: 35.0
+  fallback_policy: threshold
+  volatility_window: 24
+  dynamic_risk:
+    low_volatility: balanced
+    medium_volatility: conservative
+    high_volatility: defensive
+
+monitoring:
+  psi_bins: 10
+  retrain:
+    forecast_mae_degradation_pct: 0.10
+    interval_coverage_floor: 0.72
+    feature_psi_threshold: 0.20
+  challenger:
+    required_mae_improvement_pct: 0.03
+    required_sharpe_improvement_pct: 0.02
+
+retraining:
+  initial_train_days: 60
+  step_days: 14
+  max_folds: 8
+
+# Distributional Soft Actor-Critic (RL policy). Settings below are kept modest
+# so a demo run finishes in a couple of minutes on CPU. For a real run, raise
+# episodes to 100+ and buffer_size to 10^5+.
+dsac:
+  n_quantiles: 21
+  hidden: 128
+  gamma: 0.99
+  lr_actor: 0.0003
+  lr_critic: 0.0003
+  tau_soft_update: 0.005
+  alpha_entropy: 0.05
+  batch_size: 128
+  buffer_size: 20000
+  # 0.0=aggressive, 0.5=neutral, 1.0=conservative
+  risk_level: 0.5
+  episodes: 20
+  steps_per_episode: 168
+  updates_per_step: 1
+  warmup_steps: 500
+  seed: 42
